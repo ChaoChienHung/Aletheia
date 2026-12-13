@@ -1,25 +1,54 @@
-# Repository conventions
+# AGENTS
 
-This is the team RL branch for a fact verifier. Read `README.md` for the directory and document map, then `verifier/TODO.md` for current priorities.
+Root instructions and **repo-wide non-regression invariants** for **Aletheia** (evidence-grounded fact verifier: application layer + reproducible FEVER SFT/DPO/GRPO/controller experiments). Keep this file concise (`< 150 lines`); see `docs/index.md` for detailed navigation.
 
-## Directory roles
+## Commands
 
-- `core/` has shared reward definitions and interfaces. `retrieval/` builds and queries the FEVER index. `agent/agent_loop.py` is the runnable FEVER search/verify loop; `agent/experiments/toy_scaffold/` contains only synthetic controller work. `agent/data/traces/` holds archived loop traces; `agent/data/build_evidence_batches.py` produces batch data and Git-ignored `agent/data/evidence_batches/` stores it. The completed one-draw SoC run was originally under the historical `agent/data/evidence_batches/runs/` layout; its organized path omits that layer and uses run name `deterministic-1-draw-per-chunk-900-claims`. Do not rewrite its manifest or metrics when moving it. `agent/train/` holds train-only controller replay and reward definitions. `agent/docs/` has the trace schema, `agent/tests/` tests, and `agent/TODO.md` the agent checklist. `utils/` has data preparation and shared experiment helpers. Do not recreate a `src/` wrapper.
-- `agent/evaluation/results/<method>/` keeps each evaluator beside its runs; the RSI baseline Python package is `rsi_jev_controller_baseline/` and its output folder uses `rsi-jev-controller-baseline/`. `agent/eval.sbatch` defaults to exhaustive 10-sentence batch data under Git-ignored `agent/data/evidence_batches/`; set `EVAL_METHOD=sampling_retry` for the older three-draw evaluator. After batch completion, set `EVAL_METHOD=rsi_jev_controller_baseline` to compare RSI-Jev v2.1 2B (default) with a predeclared heuristic. Both read the same claim text and batch-result summaries and choose cited-union or full-context evidence **before** a new final Qwen call. OpenJev is an optional same-task comparison. No raw evidence, gold or final Qwen outputs enter either route decision. These use FEVER dev claims for evaluation only; do not train or tune a controller on them. Historical evidence-batch evaluation runs can be reproduced with `EVIDENCE_BATCHES_ONLY=0` and retain their original results.
-- The `agent/train/` STOP/RETRY policy operates on the same fixed 10-sentence input and may resample it up to three times. It must process every retrieval chunk; STOP finishes only the current chunk. Earlier citation and selection RSI-Jev scorer pilots have completed. The next citation experiment uses the committed `agent/data/controller_split/sft3000-rl2500/manifest.json`: 3,000 claims for a shared high-margin SFT warm-up and a disjoint 2,500 for two RL reward arms; a separate 5,500-claim SFT-only head is the equal-total-data control. Run `python -m agent.data.build_controller_split --check`; submit `agent/train.sbatch` with `PHASE=sft_data`, `sft`, or `rl` and `SFT_SUBSET=sft|all` where appropriate. `REWARD_MODE=absolute|relative_stop` identifies the RL objective. Build controller rollouts only from FEVER train; do not use frozen dev predictions, post-hoc controller diagnostics, future draws, or gold labels in the policy state. Hindsight labels and rewards may use gold and future draws, but must record their provenance.
-- Set `EVAL_METHOD=evidence_batches EVIDENCE_DRAWS=3` in `agent/eval.sbatch` to generate three stochastic samples for every fixed evidence chunk. The multi-draw records use `chunks[].draws[]`; unlike one-draw batch data, they do not contain a selected citation union or final verifier verdict. Use a distinct run name, and keep the frozen 900 dev records for evaluation only.
-- `verifier/model.py` contains reusable verifier inference, prompting and scoring logic. `verifier/evaluation/` contains the shared verifier evaluator, single-condition Slurm entry point and `results/`. The completed Base/SFT × direct/CoT sweeps remain saved under `verifier/evaluation/results/`. Archived claim-level predictions are in `verifier/evaluation/results/archive/`.
-- `verifier/data/train/` contains committed SFT/GRPO examples; `verifier/data/eval/` has frozen claim IDs. Raw FEVER and the BM25/SQLite index must be downloaded or built locally; follow `verifier/docs/data.md`.
-- Each training configuration lives under `verifier/experiments/<config>/` and each attempt under `runs/<run>/`. Submit `verifier/train.sbatch` for SoC training; `TRAIN_SCRIPT` selects a configuration and is required. `OUTPUT_ROOT` can move the experiments root to another shared filesystem. Keep metadata, checkpoint files and logs under `runs/<run>/artifacts/`. Model weights and terminal `.log` files are ignored. Use a new run name; never overwrite an existing run.
-- Name training configurations with lowercase hyphens in this order: `<method>-<output>-from-<start>-<model>[-<setting>]-<count>-samples`. Examples: `sft-direct-from-base-qwen3p5-2b-5895-samples` and `grpo-cot-from-sft4695-qwen3p5-2b-no-calibration-kl0-1200-samples`. The final count is the training-set size; `from-sft4695` identifies the starting adapter's SFT size. `pool1200` denotes a larger pre-filter pool; `pilot300` is the teacher-request count while the final `227-samples` records accepted rows. `kl004` means KL beta 0.04. Keep historical metadata values unchanged when moving a run directory.
-- The fixed 4,695/1,200 FEVER split is documented by `verifier/data/train/sft/fever-oracle-disjoint-4695/split_manifest.json`; verify it with `python -m utils.build_disjoint_sft_grpo_split --check`. The two SFT jobs and subsequent CoT GRPO jobs have completed on SoC according to the user. Their historical run records remain under the corresponding experiment directories. The CoT GRPO reward uses verdict-harm, evidence and invalid-format terms, with confidence calibration disabled. Keep the fixed 1,200-row second-stage set identical when comparing the two arms.
-- `verifier/docs/` records verifier methods and historical results. `verifier/TODO.md` tracks verifier work; `agent/TODO.md` tracks agent work. `verifier/INSIGHT.md` is local and Git-ignored; do not commit it or treat it as a shared source.
+Run the smallest relevant check first:
 
-## Editing and running
+```bash
+python3 -m unittest discover -s app/tests -v                           # Application pipeline & CLI tests (CPU)
+python3 -m app --claim "Water boils at 100C." --evidence "At standard pressure, water boils at 100 degrees Celsius." --backend mock --json
+python3 -m unittest discover -s agent/tests -v                         # Agent & controller policy tests
+python3 -m unittest verifier/tests/test_eval_verifier_reasoning.py verifier/tests/test_score_predictions.py -v
+```
 
-- Run Python modules from the repository root with `python -m ...` where a module is available. Keep Slurm submission commands rooted here. `EVAL_MODEL` specifies the model under evaluation (matching its training configuration name, or `base-qwen3p5-2b`); `EVAL_CONDITION` names the prompt/cap condition; `RESULTS_ROOT` moves the evaluation results root while retaining model/condition/run subdirectories; `RESULT_DIR` selects one exact new run directory. Set only one of the two path overrides. Inspect the current SoC partition and resource limits before submitting.
-- Preserve historical `meta.json` values and prediction rows as records of the original run. Update current code and documentation paths rather than rewriting their provenance.
-- Evaluation result outputs use a hierarchical layout matching training configurations: `verifier/evaluation/results/<eval_model>/<condition>/<run>/`, where `<eval_model>` is the training configuration name (e.g. `sft-direct-from-base-qwen3p5-2b-5500-samples` or `base-qwen3p5-2b`) and `<condition>` is `<prompt>-cap<output-tokens>` (e.g. `direct-cap1024`, `cot-brief-cap1024`, `cot-native-cap1024`). Flat legacy results are preserved under `results/`. Internal prompt-style IDs remain `direct`, `cot_brief`, `cot_chain`, `cot_sft`, `cot_native`.
-- Compare experiments with the same claim IDs, model, retrieval condition and evaluator. Record seed, revision, resources, predictions, metrics and logs for each run.
-- Update `README.md`, `verifier/TODO.md` and relevant `verifier/docs/` pages when commands, layout or experiment assumptions change.
-- Do not commit raw datasets, indexes, checkpoints, credentials or terminal logs. Do not push or submit cluster jobs unless the user requests it.
+For Slurm experiments on NUS SoC, use `verifier/train.sbatch`, `verifier/dpo_pilot.sbatch`, `verifier/grpo_after_dpo.sbatch`, `agent/train.sbatch`, and `agent/eval.sbatch` from the repo root.
+
+## Boundaries
+
+### Always
+
+- Read `HANDOFF.md` and `git status --short` before acting; distinguish validation/dev metrics from held-out claims and observed outputs from unrun plans.
+- Keep `app/` decoupled from heavy ML imports (`torch`, `transformers`) at module import time so CLI smoke tests and `app/tests/` always run on CPU without GPU packages.
+- Preserve existing module import paths (`core/`, `retrieval/`, `verifier/`, `agent/`, `utils/`) so historical evaluation commands and Slurm jobs remain valid.
+- Keep the frozen 900-claim FEVER dev set (`verifier/data/eval/`) strictly for evaluation—never route dev claims into SFT, DPO, GRPO, or controller training sets.
+- Update `Experiment-log.md`, `INSIGHT.md`, and `HANDOFF.md` whenever new runs, evidence, or stopping points change.
+
+### Ask first
+
+- Installing dependencies, downloading the 21 GB FEVER/BM25 data, deleting historical evaluation artifacts, submitting Slurm jobs, or pushing to remote remotes (`origin` / `personal`).
+- Modifying frozen interfaces in `core/interfaces.py`, reward formulas in `core/reward.py`, or shared prompt/parse logic in `verifier/model.py`.
+
+### Never
+
+- Mutate historical `metrics.json`, `meta.json`, or `predictions.jsonl` run artifacts to rewrite provenance; use a new `RUN_NAME` for any rerun.
+- Commit raw datasets (`verifier/data/fever/`), checkpoints (`*.safetensors`, `*.pt`, `*.bin`), local `output/` PDFs, terminal `slurm-*.out` logs, `verifier/INSIGHT.md`, or `.env` credentials.
+- Train or tune prompts/thresholds on the 900 dev claims and present the score as an independent held-out gain.
+
+## Subsystem Map
+
+| Subsystem | Scope | Entry / Docs |
+| --- | --- | --- |
+| Application (`app/`) | Runnable `FactCheckPipeline`, backends, CLI | [docs/architecture.md](docs/architecture.md), [app/README or CLI](app/cli.py) |
+| Core (`core/`) | Frozen `Search`/`Verify` protocols & rewards | [core/interfaces.py](core/interfaces.py), [core/reward.py](core/reward.py) |
+| Verifier (`verifier/`) | Qwen3.5-2B SFT/DPO/GRPO training & eval | [verifier/TODO.md](verifier/TODO.md), [verifier/docs/plan.md](verifier/docs/plan.md) |
+| Agent (`agent/`) | Search/verify loop & RSI-Jev controller | [agent/TODO.md](agent/TODO.md), [agent/docs/controller-workflow-and-results.md](agent/docs/controller-workflow-and-results.md) |
+| Retrieval (`retrieval/`) | FEVER Wikipedia SQLite + BM25 index | [verifier/docs/data.md](verifier/docs/data.md) |
+
+## Repo-Wide Non-Regression Invariants
+
+- **Frozen tool contract**: Fields in `core/interfaces.py` (`Hit`, `Verdict`, `Search`, `Verify`) may be extended, never renamed or removed.
+- **Lazy backend isolation**: `app/` must import cleanly and pass `app/tests/` in a minimal Python 3.12 stdlib environment without requiring `torch`, `transformers`, or `pytest`.
+- **Train/eval split isolation**: `verifier/data/eval/` (900 dev claims) and `verifier/data/train/` / `agent/data/controller_split/` must maintain zero ID overlap.
+- **Reproducible experiment records**: Every run reports exact claim IDs, retrieval condition, prompt style, token cap, and output path in `Experiment-log.md`.
