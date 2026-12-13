@@ -1,0 +1,593 @@
+\documentclass[12pt,a4paper]{article}
+\usepackage[T1]{fontenc}
+\usepackage{lmodern}
+\usepackage[margin=1in]{geometry}
+\usepackage{amsmath,amssymb,array,booktabs,tabularx}
+\usepackage{xcolor}
+\usepackage{graphicx}
+\usepackage[numbers,sort&compress]{natbib}
+\usepackage[hidelinks]{hyperref}
+\setlength{\emergencystretch}{1.5em}
+\linespread{1}
+\setlength{\parindent}{0pt}
+\setlength{\parskip}{3pt}
+\setlength{\tabcolsep}{5pt}
+\setlength{\textfloatsep}{10pt plus 2pt minus 2pt}
+\setlength{\intextsep}{10pt plus 2pt minus 2pt}
+\renewcommand{\arraystretch}{1.12}
+\renewenvironment{abstract}{\begin{center}\bfseries Abstract\end{center}}{}
+% Consistent paper-style heading spacing; prose remains 12pt, single-spaced.
+\makeatletter
+\renewcommand\section{\@startsection{section}{1}{\z@}%
+  {-2.2ex \@plus -.5ex \@minus -.2ex}{1ex \@plus .2ex}%
+  {\normalfont\large\bfseries}}
+\renewcommand\subsection{\@startsection{subsection}{2}{\z@}%
+  {-1.7ex \@plus -.4ex \@minus -.2ex}{.7ex \@plus .2ex}%
+  {\normalfont\normalsize\bfseries}}
+\makeatother
+\newcolumntype{Y}{>{\raggedright\arraybackslash}X}
+\newcommand{\pending}[1]{\par\begingroup\color{blue!55!black}\textbf{TODO:} #1\par\endgroup}
+% -----------------------------------------------------------------------
+% Structure:
+%   1 Intro: industry verification loops and their cost; our objective
+%   4 Methodology: data, overall loop, fixed baseline, reward
+%   5 Components: search, decomposer, verifier
+%   6 Controller learning: imitation + GRPO
+%   7 Evaluation
+%   8 Results, 9 Discussion and insights
+% Numbers come from report/README.md on branch report/writeup-notes,
+% recomputed from committed predictions and traces.
+% -----------------------------------------------------------------------
+\begin{document}
+\hypersetup{pageanchor=false}
+\begin{titlepage}
+\centering
+\vspace*{15mm}
+{\LARGE\bfseries Knowing When the Evidence Is Not Enough\par}
+\vspace{5mm}
+{\Large Reasoning and Reinforcement Learning for Fact Verification\par}
+\vspace{12mm}
+\begin{tabular}{llll}
+\toprule
+\textbf{Name} & \textbf{Matric No.} & \textbf{Email} & \textbf{Role}\\
+\midrule
+Chia Kwang Yang & A0248658L & e0929828@u.nus.edu &\\
+Yu Jing & A0351724H & jing\_yu@u.nus.edu &\\
+Bryan Wu Jiahe & A0355175Y & wubryan@u.nus.edu &\\
+Chao Chien Hung & A0327301U & e1539132@u.nus.edu &\\
+Michel Yildirim & A0350371M & yldrmmichel@u.nus.edu &\\
+Yao Tianhao & A0274850Y & yao.tianhao@u.nus.edu &\\
+\bottomrule
+\end{tabular}
+\vfill
+\raggedright
+\begin{abstract}
+Fact checking requires finding relevant evidence and deciding what that evidence proves. We study these tasks with a 2B verifier and a separate controller that chooses when to search, verify or stop. We compare supervised fine-tuning (SFT) and chain-of-thought (CoT) GRPO for the verifier, and imitation learning and GRPO for the controller.
+
+On 900 FEVER development claims, SFT raises verifier accuracy from 47.6\% to 74.6\% and strict FEVER score from 0.346 to 0.663. CoT-GRPO improves evidence citation, but its effect on verdicts depends on the training and output format. In the evidence-first variant, non-NEI FEVER rises from 64.3\% to 70.2\% while NEI recall falls from 75.7\% to 33.7\%. A local 2B controller trained by imitation nearly matches a prompted API controller (0.684 versus 0.690 FEVER). Controller GRPO adds 0.5 FEVER points on a separate 3,000-claim holdout ($p=0.16$). Evidence judgement and knowing when to stop remain the main difficulties.
+\end{abstract}
+\vfill
+\end{titlepage}
+\hypersetup{pageanchor=true}
+\pagenumbering{arabic}
+
+
+\section{Introduction}
+AI systems are increasingly used to check online claims~\cite{bobek2026grok}, but a useful fact checker must do more than produce a plausible verdict. It must base its judgement on evidence, recognize when that evidence is insufficient and communicate uncertainty. Confidently endorsing a false or unsupported claim can mislead users even when average accuracy appears reasonable.
+
+\textbf{How industry verifies claims.} Deployed AI fact checkers typically wrap a frontier-scale model in an iterative verification loop. The model breaks the claim down, issues web or knowledge-base searches, reads the returned pages, judges whether the evidence settles the claim and repeats until it commits to an answer. Each step is a call to a very large model over a growing context, so the cost of one verification grows with the number of searches, the length of retrieved text and the size of the model.
+\pending{Cite 2--3 concrete industry systems (e.g.\ Grok on X~\cite{bobek2026grok}, deep-research agents, platform fact-checking pipelines) and give sourced figures for model size, calls/tokens per claim, latency or price.}
+
+\textbf{Our objective.} We ask whether the techniques of this course can do better on this trade-off: can a 2B model, trained with supervised fine-tuning, imitation learning and GRPO~\cite{shao2024deepseekmath} under explicit rewards, run a verification loop that is reliable and spends fewer resources? We treat verification as a sequential decision problem with two learning targets: a verifier that judges evidence and a controller that decides which evidence-seeking action is worth its cost.
+
+Using FEVER~\cite{fever2018}, we study a verifier that predicts Supported, Refuted or Not Enough Info (NEI), cites evidence sentences and, where supported, reports confidence. Supervised fine-tuning (SFT) provides the starting policy; the reported native-CoT GRPO runs use verdict, evidence and format rewards to select among sampled reasoning completions. They do not train written confidence.
+
+A separate controller chooses whether to search, decompose, verify or stop under a tool budget. This separates learning to judge evidence from learning which evidence-seeking action is worthwhile. We compare verifier post-training and controller policies with supervised and simple-policy baselines, and analyze their limitations through reward signals, evidence availability and action outcomes. The aim is to establish when learning helps reliable, cost-aware verification and to explain why additional training or additional tool calls may fail to improve it.
+
+\textbf{Report outline.} Section~\ref{sec:method} describes the data, the overall loop with its fixed baseline and the shared reward. Section~\ref{sec:components} details each component: search, decomposition and the verifier. Section~\ref{sec:controller} covers how the controller is learned by imitation and GRPO. Section~\ref{sec:evaluation} defines the evaluation, followed by results and the insights we draw from them.
+
+\section{Related work}
+\textbf{Tool-based verification.} ReAct interleaves reasoning and external actions, including Wikipedia access for FEVER~\cite{yao2023react}. Feedback supports adaptive evidence seeking, but tool access alone specifies neither a training objective nor reliable judgement. We distinguish this workflow from learning its verifier and controller.
+
+\textbf{Trajectory RL and process supervision.} Veri-R1 trains online search and verification with label, evidence and format rewards and evidence-dependent label credit~\cite{verir1}. ProFact adds intermediate rewards matched against annotated questions and answers on AVeriTeC~\cite{profact}. These provide process credit but require supervision beyond FEVER's sentence IDs. Our rule-based reward has different supervision; our cached-action study also cannot learn new queries.
+
+\textbf{Confidence and abstention.} RL with Calibrated Results combines correctness with Brier reward and reports improved numerical confidence calibration~\cite{damani2025uncertainty}. TruthRL distinguishes correct answers, abstention and hallucination through ternary rewards~\cite{wei2025truthrl}. These address how confident to be and whether to answer. They motivate our reward design, but QA gains do not establish calibrated FEVER verification. Gold NEI and contextual abstention also require separate evaluation.
+
+\textbf{Imitation and modular learning.} Student actions change future observations, causing distribution shift from demonstrations~\cite{ross2011imitation}. This motivates evaluating imitation on its own trajectories. Freezing the verifier helps attribute gains to action selection, while preventing controller training from directly changing the judge's parameters.
+
+\textbf{Adaptive controller GRPO.} Agentic RL for verification, as in Veri-R1~\cite{verir1}, trains one model to interleave search calls with judgement under an outcome reward. The policy and the judge are then updated together, so a gain cannot be attributed to better action choice or to better judgement. We instead apply GRPO~\cite{shao2024deepseekmath} to a separate 2B controller over multi-step trajectories, with the verifier frozen and an imitation-learned controller as both the starting policy and the KL reference.
+
+\textbf{Our scope.} We study reward, evidence and action-value trade-offs in a modular 2B system using existing GRPO~\cite{shao2024deepseekmath}. Matched SFT and policy controls support local comparisons.
+
+
+\section{Problem formulation}
+\subsection{Task and success criterion}
+Given a FEVER claim $c$ and Wikipedia context $E$, the verifier returns verdict $\hat y\in\{S,R,N\}$ (Supported, Refuted or NEI), citations $C\subseteq\mathrm{IDs}(E)$ and confidence $p$ where available. Confidence estimates the chance the chosen verdict is correct, including NEI.
+
+Gold label $y$ and acceptable evidence sets $\mathcal G_c$ supply supervision and evaluation; they are hidden at inference. Strict FEVER success requires correct judgement and complete evidence for Supported/Refuted claims:
+\begin{equation}
+ F(c)=\begin{cases}
+ \mathbf1\{\hat y=y\},&y=N,\\
+ \mathbf1\{\hat y=y\}\,\mathbf1\{\exists G\in\mathcal G_c:G\subseteq C\},&y\ne N.
+ \end{cases}
+\end{equation}
+A retrieval miss does not change the gold label. Operational abstention returns NEI and is a benchmark error when $y\ne N$.
+
+\subsection{Learning objectives}
+\label{sec:objectives}
+\textbf{Evidence judgement.} Verifier $v_\phi(\hat y,C,p\mid c,E)$ targets $\max_\phi\mathbb E[R]$. The reported native-CoT GRPO reward combines verdict and citation terms:
+\begin{equation}
+ R=r_{\mathrm v}+\lambda_{\mathrm e}r_{\mathrm e}.
+ \label{eq:shared-reward}
+\end{equation}
+Here $r_{\mathrm v}$ scores the verdict and $\lambda_{\mathrm e}$ weights evidence reward $r_{\mathrm e}$. Controller learning has a separate trajectory reward and operation penalty. Section~\ref{sec:reward-design} defines the verifier terms. Invalid final formats receive a penalty in the reported training implementation.
+
+\textbf{Sequential control.} Policy $\pi_\theta(a_t\mid h_t)$ chooses evidence seeking, decomposition, verification or termination. History $h_t$ contains the claim, previous actions, returned feedback and remaining budget; unseen evidence and gold annotations stay hidden. The objective is $\max_\theta\mathbb E_{\tau\sim\pi_\theta}[R_{\mathrm c}(\tau)]$ over trajectories in this finite-horizon partially observed problem. Freezing the verifier isolates learning action choice. Supervised and simple-policy baselines provide matched comparisons for the two learning problems.
+
+\section{Methodology: data and the overall loop}
+\label{sec:method}
+This section describes the system end to end before Sections~\ref{sec:components} and~\ref{sec:controller} detail each component.
+
+\subsection{Data}
+\label{sec:data}
+Claims, labels and evidence annotations come from FEVER~\cite{fever2018}; a SQLite Wikipedia snapshot with a BM25 index serves as the evidence corpus (Section~\ref{sec:search}). Table~\ref{tab:splits} lists the main pools and splits. Development comparisons use 900 label-balanced claims, including 600 Supported/Refuted claims for evidence diagnostics. Training IDs do not overlap development IDs; the 4,695 and 1,200 stages are disjoint within their recipe, while some listed training pools intentionally overlap across separate recipes. A 3,000-claim holdout was opened once for the finalized imitation and GRPO controllers only. Each run records its revision, claim IDs, seed, decoding settings, hardware, budget and outputs.
+
+\begin{table}[htbp]
+\centering
+\caption{FEVER splits. ``Unused train'' claims come from the FEVER training set and appear in no SFT or GRPO verifier data.}
+\label{tab:splits}
+\small
+\begin{tabularx}{\linewidth}{@{}lrX@{}}
+\toprule
+Split & Claims & Use\\
+\midrule
+Verifier SFT (oracle context) & 5,895 & Verifier SFT\\
+Disjoint verifier SFT & 4,695 & SFT start for the unseen GRPO arm\\
+Verifier GRPO second stage & 1,200 & Both CoT GRPO arms and the continued-SFT control\\
+Teacher-screened verifier pool & 5,500 & Evidence-first V3 recipe; 4,500 SFT plus 1,000 disjoint CoT GRPO\\
+Controller imitation (unused train) & 6,000 & 18,291 demonstration steps\\
+Controller GRPO (unused train) & 300 / 1,000 & Controller GRPO runs\\
+Offline RL fitting (unused train) & 1,500 & REINFORCE, fitted-Q and hand rules\\
+Development & 900 & All development comparisons (300 per label)\\
+Holdout & 3,000 & Final controllers, evaluated once (1,000 per label)\\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+All results are on FEVER. Transfer to SciFact~\cite{wadden2020scifact} and AVeriTeC~\cite{schlichtkrull2023averitec} would need their own corpora, label mappings and evidence metrics, and is left to future work.
+
+For the selected 5,500-ID pool, a SoCLaaS \texttt{qwen3.8:27b} teacher generated CoT candidates from the original 5,895 training claims with shown evidence and gold answers. The validator accepted 5,177 and rejected 718 outputs (12.2\%) for citation, format, self-check or contextual-content conflicts. Deterministic repairs recovered 323 additional rows. This rejection rate measures teacher-output screening, not the fraction of incorrect FEVER labels; the selected-pool comparison is separate from the primary 5,895-ID V1--V2 comparison.
+
+\subsection{Overall verification loop}
+The controller searches for evidence, decomposes into subclaims, or verifies the claim or a subclaim (Figure~\ref{fig:architecture}). Observations contain page summaries, cited text and verifier feedback. Commit, abstention or budget exhaustion ends the episode.
+
+\begin{figure}[htbp]
+\centering
+\IfFileExists{assets/architecture.png}{\includegraphics[width=\linewidth]{assets/architecture.png}}{\fbox{\parbox{0.92\linewidth}{\centering Claim $\rightarrow$ search/follow $\rightarrow$ retrieved evidence $\rightarrow$ verifier $\rightarrow$ controller action}}}
+\caption{Adaptive inference: select one tool, update state and return feedback, or terminate with a stored judgement. Training is separate from this runtime loop.}
+\label{fig:architecture}
+\end{figure}
+
+The pool retains earlier citations and the latest search. Final-answer rules
+reconcile stored judgements and earlier NEI outputs: a later verdict with lower confidence cannot override an earlier NEI, and this rule is enforced in code.
+
+\subsection{Baseline: the fixed loop}
+The fixed policy searches and verifies once. It is the reference point for every learned component: verifier training is compared on the evidence this loop retrieves, and learned controllers must beat it on quality per unit of cost.
+
+For example, for the development claim ``A monk lives monastically.'' (gold Supported, evidence \texttt{Monk:0}), the fixed loop searches with the claim text. Retrieval returns 32 sentences from five candidate pages, including \texttt{Christian\_monasticism} and \texttt{Monk}. The verifier answers Supported, citing \texttt{Monk:0} with token confidence 0.64, and the loop commits. The episode costs two operations and about 1,500 input tokens.
+
+\subsection{Reward design}
+\label{sec:reward-design}
+The reported native-CoT verifier GRPO uses evidence weight $\lambda_{\mathrm e}=0.5$ and does not reward written confidence. Controller GRPO has its own trajectory reward: FEVER score minus 0.01 per operation and 0.5 per invalid controller reply (Section~\ref{sec:controller}). Scoring requires no LLM judge; inference and teacher generation still use model calls.
+
+\textbf{Verdict quality.} Set $r_{\mathrm v}=1-H(y,\hat y)$, with gold labels as rows and predictions as columns:
+\begin{equation}
+ H=\begin{array}{c|rrr}
+       &S&R&N\\\hline
+ S&0&1&1\\
+ R&1.5&0&1\\
+ N&1.75&1&0
+ \end{array}.
+ \label{eq:harm}
+\end{equation}
+Correct verdicts earn $1$, false endorsements $-0.5$, gold-NEI endorsements $-0.75$, and other errors $0$: an explicit harm preference.
+
+\textbf{Evidence quality.} Let $G$ be the training example's gold sentence-ID set and $f(G,C)=2|G\cap C|/(|G|+|C|)$, with value zero when both are empty. The reward grants positive citation credit only with a correct verdict:
+\begin{equation}
+ r_{\mathrm e}=\begin{cases}
+ -0.5,&y=N,\ C\ne\varnothing,\\
+ 1,&y=\hat y=N,\ C=\varnothing,\\
+ f(G,C),&y=\hat y\ne N,\\
+ 0,&\text{otherwise}.
+ \end{cases}
+ \label{eq:evidence-reward}
+\end{equation}
+Wrong verdicts cannot earn positive citation credit. Reward uses supplied $G$; FEVER accepts any complete set in $\mathcal G_c$. Overlap does not prove entailment.
+
+\textbf{Confidence measurement.} We evaluate verdict-token probability separately from written confidence. The reported native-CoT GRPO output has no written confidence field, so a calibration reward is outside its training objective. Adding such a term would require a matched confidence-enabled condition and a probability aligned with the final parsed verdict.
+
+\textbf{Operation cost.} In the adaptive loop, $n_{\mathrm{ops}}$ counts search, decomposition and verification calls; single-turn verifier training sets it to zero. These counts approximate resource cost.
+
+\section{Components}
+\label{sec:components}
+
+\subsection{Search}
+\label{sec:search}
+Retrieval maps a controller-selected query to ranked sentences with page, line, text and score. Stable \texttt{page:line} IDs connect text, citations and FEVER annotations. Its parameters stay fixed during policy training; the controller learns when and what to retrieve.
+
+\textbf{Candidate discovery.} A SQLite Wikipedia snapshot and page-level BM25 index supply candidate pages. Query spans match normalized titles, preferring exact titles over disambiguated variants and suppressing shorter matches inside longer titles. Up to three title matches are prioritized; BM25 fills the remaining slots, with five pages by default. All numbered sentences from these pages enter the pool, separating entity discovery from fact selection.
+
+\textbf{Sentence selection.} BM25 scores title-plus-sentence text across the pool. Hybrid ranking combines BM25 and MiniLM cosine-similarity rankings using equal-weight reciprocal-rank fusion~\cite{cormack2009rrf} with constant 60. It reranks the same candidates without adding pages. The returned top-$k$ budget counts sentences across all pages. The adaptive verifier pool places earlier citations before the latest results, deduplicated and capped at 100 sentences.
+
+\textbf{Expansion.} Links in observed sentences allow the controller to open related pages. Standalone retrieval experiments instead use a fixed policy: select links by query-anchor overlap, merge pages and rerank sentences.
+
+\textbf{Retrieval quality.} With five candidate pages, a complete gold set is available for at most 87.3\% of Supported/Refuted development claims. Sentence recall@10 is 0.795 for BM25 and 0.848 for hybrid ranking; adding fixed link-following raises it to 0.865 (+1.67 points, 95\% CI [+0.33, +3.00]).
+
+\subsection{Decomposer: optional subclaims and their use}
+A prompted API model (\texttt{qwen3.8-flash}) at temperature zero with a two-example prompt maps the original claim to a JSON list of simpler statements, intended to hold jointly exactly when the original holds. No gold label or evidence annotation is supplied. The decomposer remains a fixed API tool even with a local 2B controller; it has no separate SFT/GRPO.
+
+\textbf{Controller use.} Decomposition adds indexed subclaims to state; it does not automatically retrieve or verify them. Later actions choose queries and whole-claim or subclaim verification. Parts share the bounded evidence pool, so one part's search can change another's available context. The combination rule returns Refuted if any part is refuted, Supported if all are supported, and NEI otherwise, including unverified/invalid parts. Supported unions citations; Refuted uses the most confident refuted part. Final rules reconcile this answer with whole-claim judgements and earlier NEI outputs.
+
+\textbf{Effect as a fixed step.} The decomposer splits 332 of the 900 development claims (37\%). On these claims, verifying each subclaim and combining the results is worse than verifying the whole claim: label accuracy falls from 0.735 to 0.642 (21 claims fixed, 52 broken) at 2.1 times the searches. Subclaims lose the entity needed for retrieval, the conjunctive rule compounds NEI, and some splits change meaning. Pooled retrieval, claim context and a soft probabilistic combination recover only a third of this loss. We therefore keep decomposition as an optional controller action, not a default step. Learned and API controllers use it on fewer than 1\% of claims.
+
+\subsection{Verifier}
+\label{sec:verifier}
+The verifier reads a claim and numbered Wikipedia sentences, and returns Supported, Refuted or NEI with cited sentence IDs. The original final-answer schema also asks for numerical confidence in the chosen verdict. Native CoT can produce a thinking trace before the final answer, but the historical native-CoT runs did not request written confidence. Prompt and output-order conditions are defined in Section~\ref{sec:verifier-configurations}.
+SFT adapts Qwen3.5-2B to the structured output. GRPO samples completions per
+claim, scores their configured reward and updates relative likelihoods.
+
+\textbf{SFT.} We train a LoRA adapter (rank 16 on all linear layers, learning rate $10^{-4}$, one epoch, effective batch 8, 4,096 maximum tokens) on 5,895 label-balanced FEVER training claims. Each claim is shown with oracle context: the pages of its smallest gold evidence set plus title-matched pages up to five, in shuffled order. The target is the gold verdict and evidence IDs. Its written confidence is always 1, so SFT cannot teach graded confidence. A 4B QLoRA adapter beat the 2B one by only 0.9 (oracle) and 1.3 (title retrieval) accuracy points, below our 5-point threshold, so we kept 2B.
+
+\textbf{Native-thinking GRPO.} Our main GRPO runs let the model reason in a \texttt{<think>} block before the JSON answer. They use eight generations of up to 1,024 tokens, $\beta=0$, 600 steps and seed 0. The reward is the harm-weighted verdict plus $0.5\times$ evidence, with the confidence term off. To separate a GRPO effect from more data, both arms train on the same fixed 1,200 claims. One starts from the 5,895-row SFT adapter, whose training set overlaps those claims; the other starts from an SFT adapter trained on the disjoint 4,695 rows. A continued-SFT control trains the 5,895-row adapter on the same 1,200 claims. Training took 6.1 and 9.7 hours on an A100.
+
+\textbf{Multi-turn verifier GRPO.} In a separate study, the verifier issues its own search calls before answering, and GRPO trains it from the base model with the harm-weighted verdict, evidence reward and 0.02 per search. A variant makes correctness credit for Supported/Refuted conditional on citing a gold sentence (evidence gating).
+
+\section{Controller learning: imitation and GRPO}
+\label{sec:controller}
+The controller is the policy $\pi_\theta$ of Section~\ref{sec:objectives}: it picks the next tool call in the loop of Figure~\ref{fig:architecture} with the verifier frozen. It acts for at most eight steps. Its actions are search, follow a link from earlier results, decompose, verify the claim or a subclaim, commit and abstain. It sees page titles and link IDs from searches and the verifier's verdict, confidence and cited sentences, but no uncited text or gold annotations. We compare four policies with the same frozen SFT verifier: the fixed loop, a prompted API controller (\texttt{qwen3.8-flash}, reasoning off, at most 200 output tokens), a 2B imitation controller and a 2B controller further trained with GRPO.
+
+\subsection{Imitation learning}
+The API controller ran on 6,000 unused training claims (FEVER 0.693, US\$2.10 in total). From its FEVER-correct episodes we take 18,291 valid steps, holding out 988 for validation, and train a LoRA on Qwen3.5-2B with the verifier's SFT recipe by behavioural cloning. Each example pairs the history $h_t$ with the teacher's next action. Training took 2.7 hours on an RTX 5070 Ti, and held-out action agreement is 0.79. Because the student's own actions change what it sees next~\cite{ross2011imitation}, we evaluate it on its own closed-loop trajectories, not on teacher states.
+
+\subsection{Controller GRPO}
+Multi-turn GRPO starts from the imitation controller and plays eight rollouts per unused training claim at temperature 1.0, with the frozen verifier decoding greedily. Each rollout is rewarded with its FEVER score minus 0.01 per operation and 0.5 per invalid reply. The advantage is the reward minus the group mean, without standard-deviation scaling, because most within-group differences are only action counts. It is applied to the tokens of every controller step, with observations masked. A KL penalty (k3 estimator, $\beta=0.04$) keeps the policy close to the imitation policy, and a fresh LoRA trains on the merged imitation model with one update per eight claims. The main run uses 1,000 claims (125 updates) at learning rate $5\times10^{-5}$.
+
+\textbf{Offline RL over cached actions.} As a cheaper comparison, REINFORCE and fitted-Q iteration choose among six cached search-and-verify actions per claim, fitted on 1,500 unused training claims with three seeds each and reward FEVER minus $\lambda$ per call.
+
+\section{Evaluation}
+\label{sec:evaluation}
+\subsection{Comparison design}
+Verifier comparisons use the same 900 claim IDs, title-retrieval condition and 1,024-token output cap. Prompt-only comparisons keep the checkpoint fixed. The 5,895-SFT versus 4,695-SFT plus 1,200-GRPO comparison keeps the total claim-ID pool fixed but changes training allocation and inference prompt; it measures a complete recipe rather than GRPO alone. Controller policies share a frozen verifier and tool environment to isolate action selection. Changing the verifier requires new controller comparisons.
+
+Oracle-evidence evaluation diagnoses judgement with annotated evidence; retrieved contexts additionally expose acquisition and selection errors. Gold NEI is reported separately, since it has no gold evidence set. We compare fixed, API, imitation and multi-turn GRPO controllers.
+
+The frozen verifier in every controller comparison is the 5,895-row SFT adapter, and controller and verifier decode greedily at evaluation. The two native-CoT GRPO arms share the same 1,200 second-stage claims; a continued-SFT control from the 5,895 adapter uses those claims too. This controls the added-data budget for the seen arm but does not isolate GRPO from the change in inference prompt or furnish an identical starting checkpoint for V2. The multi-turn verifier is a separate comparison because it reads only what its own searches return. Paired significance uses exact McNemar tests on per-claim FEVER outcomes.
+
+\subsection{Metrics}
+We report accuracy and strict FEVER score together. Mean verdict harm is $\frac{1}{n}\sum_i H(y_i,\hat y_i)$ using Equation~\ref{eq:harm}; we also report the counts of Refuted$\rightarrow$Supported and NEI$\rightarrow$Supported errors. NEI precision and recall distinguish appropriate insufficiency judgements from blanket conservatism. Per-label confusion matrices reveal changes hidden by aggregate accuracy.
+
+Brier score and expected calibration error (ECE, 10 equal-width bins over the confidence of the chosen verdict) assess confidence in verdict correctness. Token confidence is the verifier's probability of the chosen verdict token, renormalised over the three labels. Written confidence in the direct-SFT targets is fixed at 1.0 and cannot teach graded uncertainty. The reported native-thinking runs emit no written confidence; their archived token probabilities are not reliably aligned with the final printed verdict, so we report no Brier or ECE for them. Invalid outputs count as wrong, with harm 1, and are not dropped.
+
+For controllers, we report quality against cost: operations per claim (search, follow, decomposition and verification), searches, verifications and input tokens. Latency was measured on different hardware and is indicative only.
+
+\subsection{Verifier prompt and output configurations}
+\label{sec:verifier-configurations}
+Every condition gives the verifier the claim and numbered retrieved sentences. \emph{No CoT} asks for final fields directly. \emph{Brief CoT} requests at most two short evidence-based reasoning sentences before the answer; \emph{Long CoT} requests a fuller claim--sentence comparison without that limit. These prompts can be applied to an unchanged checkpoint. \emph{Native CoT} enables Qwen's thinking output before a structured final answer; it is the prompt used for the reported GRPO continuations, and differs from the JSON reasoning field in brief/long CoT.
+
+The original \emph{verdict-first} schema generates the final verdict before the cited evidence IDs. The No-CoT, brief-CoT and long-CoT JSON prompts additionally request numerical confidence in the chosen verdict. The historical native-CoT JSON prompt omits that written field. In the \emph{evidence-first} schema, the model generates cited IDs before the verdict using tags; the historical native-CoT tag prompt also omits written confidence. Optional native-CoT prompts that request written confidence in either order have been implemented, but have no results in this report. A stated number is not calibrated merely because it is present.
+
+We call the 5,895-claim verdict-first No-CoT SFT checkpoint V1 and the disjoint 4,695-SFT plus 1,200-native-CoT-GRPO verdict-first recipe V2. V1 and V2 use the same total 5,895 claim IDs. V3 is a separate evidence-first recipe on the teacher-screened 5,500-ID pool: 4,500 No-CoT SFT claims, followed by 1,000 disjoint native-CoT GRPO claims. Its SFT starting checkpoint is reported alongside V3. Syntax, field order, confidence requirement, training stage and prompt do not all stay fixed between verdict-first and evidence-first runs, so the results do not isolate output order.
+
+\section{Results}
+\subsection{Verifier quality, harmful errors and confidence}
+Table~\ref{tab:verifier} compares the main training stages under title retrieval. Historical No-CoT GRPO experiments remain documented in the repository but are outside this CoT-focused comparison.
+
+\begin{table}[htbp]
+\centering
+\caption{Verifier quality on 900 FEVER development claims with title retrieval and a 1,024-token output cap. Mean harm uses Equation~\ref{eq:harm}; Brier and ECE (10 bins) use verdict-token probability. Dashes mark native-thinking outputs whose archived token probabilities do not reliably align with final verdicts.}
+\label{tab:verifier}
+\small
+\begin{tabular}{lrrrrr}
+\toprule
+Verifier & Accuracy & FEVER & Mean harm & Brier & ECE\\
+\midrule
+Base (direct) & 0.476 & 0.346 & 0.807 & 0.331 & 0.311\\
+SFT 5895 & 0.746 & 0.663 & 0.302 & 0.159 & 0.034\\
+\quad + continued SFT 1200 & 0.746 & 0.666 & 0.294 & 0.171 & 0.070\\
+\quad + CoT GRPO 1200 & 0.741 & 0.671 & 0.293 & -- & --\\
+SFT 4695 + CoT GRPO 1200 & 0.762 & 0.672 & 0.289 & -- & --\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{table}[htbp]
+\centering\scriptsize
+\setlength{\tabcolsep}{3pt}
+\begin{tabularx}{\linewidth}{@{}Yclrrrr@{}}
+\toprule
+Verifier & Final order & Prompt & Accuracy (\%) & FEVER (\%) & Ev. F1 & NEI recall (\%)\\
+\midrule
+Base & V$\rightarrow$E & No CoT & 47.6 & 34.6 & 0.429 & 14.0\\
+Base & V$\rightarrow$E & Brief CoT & 61.8 & 48.6 & 0.473 & 28.0\\
+Base & V$\rightarrow$E & Long CoT & 62.8 & 52.8 & 0.477 & 43.7\\
+V1 & V$\rightarrow$E & No CoT & 74.6 & 66.3 & 0.628 & 71.3\\
+V1 & V$\rightarrow$E & Brief CoT & 74.6 & 63.9 & 0.660 & 57.0\\
+V1 & V$\rightarrow$E & Long CoT & 71.4 & 62.4 & 0.644 & 56.3\\
+V2 & V$\rightarrow$E & Native CoT & 76.2 & 67.2 & 0.737 & 66.7\\
+\bottomrule
+\end{tabularx}
+\caption{Verdict-first prompt and training recipes on the same 900 title-retrieval development claims at a 1,024-token cap. V$\rightarrow$E means the final verdict is generated before evidence IDs, after any reasoning. Evidence F1 is for non-NEI claims. Prompt rows within Base or V1 use identical weights; V1 versus V2 also changes training.}
+\label{tab:prompt-verdict-first}
+\end{table}
+
+\textbf{CoT before training.} On the same untrained Base checkpoint, long CoT raises accuracy by 15.2 points, strict FEVER by 18.2 points and NEI recall by 29.7 points over No CoT. We hypothesize that intermediate claim--sentence comparison helps the model resolve relations and recognize missing facts before committing to a label. CoT prompting has improved multi-step reasoning elsewhere~\cite{wei2022cot}; the measured gain here comes from the same-checkpoint FEVER comparison.
+
+\textbf{CoT after direct SFT.} Without changing V1's weights, brief CoT raises non-NEI evidence F1 from 0.628 to 0.660 but lowers FEVER from 66.3\% to 63.9\% and NEI recall from 71.3\% to 57.0\%. Long CoT reaches 62.4\% FEVER, 0.644 evidence F1 and 56.3\% NEI recall; its format adherence is 94.7\%, versus 100.0\% for No CoT and 99.0\% for brief CoT. We hypothesize that a direct-SFT model can assemble plausible but non-decisive citations when prompted to reason, then become overly willing to give a definite verdict. CoT explanations need not faithfully reflect why a model answered~\cite{turpin2023unfaithful}, and longer reasoning can sometimes hurt accuracy~\cite{ghosal2025thinking}; neither external finding proves the mechanism in our verifier.
+
+\textbf{CoT with GRPO.} Relative to full-pool V1 No-CoT SFT, V2's disjoint 4,695-SFT plus 1,200-CoT-GRPO recipe gains 1.7 accuracy points, 0.9 FEVER points and 0.109 evidence F1, while NEI recall falls by 4.6 points. The same-1,200-claim continued-SFT control from the already trained 5,895 adapter reaches 0.666 FEVER versus 0.671 for its CoT-GRPO arm, a smaller difference. We interpret V2 as evidence that reasoning plus outcome-based training can favor completions ending with better verdicts and citations, without attributing the entire gain to GRPO alone~\cite{shao2024deepseekmath}. The reward scores final outputs, not each reasoning step. The archived V2 token probabilities can match a verdict mention inside thinking rather than the final answer; 524 of 893 distributions have an argmax different from the parsed verdict. We therefore do not report V2 Brier or ECE until final-verdict probabilities are recomputed.
+
+\begin{table}[htbp]
+\centering\scriptsize
+\setlength{\tabcolsep}{3pt}
+\begin{tabularx}{\linewidth}{@{}Yclrrrrrr@{}}
+\toprule
+Verifier & Final order & Prompt & Acc. (\%) & FEVER (\%) & Non-NEI acc. (\%) & Non-NEI FEVER (\%) & Ev. F1 & NEI recall (\%)\\
+\midrule
+Base & E$\rightarrow$V & No CoT & 40.7 & 32.1 & 59.8 & 47.0 & 0.513 & 2.3\\
+V3 SFT stage & E$\rightarrow$V & No CoT & 75.6 & 68.1 & 75.5 & 64.3 & 0.636 & 75.7\\
+V3 & E$\rightarrow$V & Native CoT & 67.6 & 58.0 & 84.5 & 70.2 & 0.722 & 33.7\\
+\bottomrule
+\end{tabularx}
+\caption{Evidence-first results on the same development claims. E$\rightarrow$V means that cited IDs are generated before the final verdict. V3 follows 4,500 evidence-first SFT claims with 1,000 disjoint CoT-GRPO claims. The 600 non-NEI and 300 NEI claims expose different effects hidden by an overall score.}
+\label{tab:evidence-first}
+\end{table}
+
+\textbf{Evidence-first trade-off.} Base evidence-first has higher evidence F1 than verdict-first Base (0.513 versus 0.429), but only 2.3\% NEI recall. This is a cross-format observation, not proof of an order-only effect. V3's own No-CoT SFT starting point recovers 75.7\% NEI recall and 68.1\% strict FEVER. Its CoT-GRPO continuation raises non-NEI accuracy from 75.5\% to 84.5\%, non-NEI FEVER from 64.3\% to 70.2\% and evidence F1 from 0.636 to 0.722. Yet NEI recall drops to 33.7\%, full-set accuracy to 67.6\% and full-set FEVER to 58.0\%. Evidence-first output alone is insufficient to explain the collapse, since the SFT stage handles NEI well; the order, reasoning prompt and RL update interact.
+
+\begin{table}[htbp]
+\centering
+\caption{Confusion matrices with title retrieval (rows gold, columns predicted; ``inv'': invalid output). Each gold label has 300 claims.}
+\label{tab:confusion}
+\small
+\begin{tabular}{l rrrr c rrrr}
+\toprule
+& \multicolumn{4}{c}{Base (direct)} && \multicolumn{4}{c}{SFT 5895}\\
+\cmidrule{2-5}\cmidrule{7-10}
+Gold & S & R & N & inv && S & R & N & inv\\
+\midrule
+S & 289 & 6 & 5 & 0 && 244 & 8 & 48 & 0\\
+R & 165 & 97 & 32 & 6 && 16 & 213 & 71 & 0\\
+N & 229 & 25 & 42 & 4 && 47 & 39 & 214 & 0\\
+\midrule
+& \multicolumn{4}{c}{CoT GRPO from 5895} && \multicolumn{4}{c}{CoT GRPO from 4695}\\
+\cmidrule{2-5}\cmidrule{7-10}
+S & 227 & 5 & 60 & 8 && 265 & 4 & 29 & 2\\
+R & 9 & 215 & 73 & 3 && 15 & 221 & 62 & 2\\
+N & 35 & 37 & 225 & 3 && 52 & 45 & 200 & 3\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+SFT supplies the largest single gain. It raises accuracy by about 27 points and FEVER by about 32 points over Base No CoT, and reduces Refuted$\rightarrow$Supported errors from 165 to 16 and NEI$\rightarrow$Supported errors from 229 to 47 (Table~\ref{tab:confusion}). Mean harm falls from 0.81 to 0.30. V2 is the strongest overall verdict-first recipe in Table~\ref{tab:prompt-verdict-first}, but the seen-claim CoT-GRPO arm differs only modestly from continued SFT on the same 1,200 claims. From the 5,895 adapter, CoT-GRPO has 0.671 FEVER and 0.741 accuracy versus continued SFT's 0.666 and 0.746. The two GRPO starts shift errors differently: from 5,895, NEI recall is 0.75; from 4,695, it is 0.667 while Supported recall reaches 0.883. The archived native-CoT token probabilities do not align reliably with the parsed final verdict, so we make no calibration claim for V2.
+
+\subsection{Controller quality and resource use}
+\label{sec:results-controller}
+Table~\ref{tab:controller} compares policies with one frozen verifier and the same maximum budget of eight actions.
+
+\begin{table}[htbp]
+\centering
+\caption{Controller policies on 900 FEVER development claims with the same frozen SFT verifier, at most eight actions. Calls count search, follow, decomposition and verification operations per claim; tokens are verifier and controller input tokens per claim. Times were measured on different hardware (API, RTX 5070 Ti, A100) and are indicative only. Bottom rows: the 3,000-claim holdout, evaluated once.}
+\label{tab:controller}
+\small
+\begin{tabular}{lrrrrr}
+\toprule
+Controller & FEVER (\%) & Accuracy (\%) & Calls & Tokens in & Time (s)\\
+\midrule
+Fixed loop & 66.6 & 77.1 & 2.00 & 1,408 & 0.4\\
+API controller (qwen3.8-flash) & 69.0 & 78.1 & 3.88 & 5,494 & 11.0\\
+2B imitation & 68.4 & 76.4 & 3.70 & 5,293 & 10.9\\
+2B imitation + GRPO & 70.0 & 77.9 & 3.66 & 5,324 & 1.1\\
+\midrule
+Holdout: 2B imitation & 67.3 & 76.3 & 3.62 & -- & --\\
+Holdout: 2B imitation + GRPO & 67.8 & 76.5 & 3.52 & -- & --\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+The API controller beats the fixed loop by 2.4 FEVER points (67 vs 45 claims only one policy gets right, $p=0.047$) at about twice the calls and four times the input tokens. The 2B imitation controller ties the API controller (36 vs 41, $p=0.65$) while running locally. GRPO adds 1.6 points on development (30 vs 16, $p=0.054$) but only 0.5 on the holdout (65 vs 49, $p=0.16$); a second seed gains 0.7 ($p=0.41$). Learned controllers abstain less often than the fixed loop (10--16\% against 35\%).
+
+The verifier sets the level of the whole system. With the fixed loop, replacing the base verifier with SFT is worth 28 FEVER points, while the best controller change is worth 2.4. Among tool sets for the API controller, link-following scores highest (0.690), against 0.688 for search only and 0.681 for opening whole pages. Offline RL over cached actions gives a budget sweep (Table~\ref{tab:offline}): at small per-call costs, the learned policies beat the fixed loop by 2--3 points but do not beat the best hand-written rule, and all stay far below the per-claim oracle. Routing the 2B system's Supported/Refuted answers to the API verifier, a cascade, raises FEVER from 0.671 to 0.707 at 64\% of claims routed.
+
+\begin{table}[htbp]
+\centering
+\caption{Offline RL over six cached search-and-verify actions on the 900 development claims, reward FEVER $-\ \lambda\cdot$calls. Mean calls in parentheses; REINFORCE and fitted-Q (FQI) are means over three seeds.}
+\label{tab:offline}
+\small
+\begin{tabular}{lrrrrr}
+\toprule
+$\lambda$ & Fixed & Best hand rule & REINFORCE & FQI & Oracle\\
+\midrule
+0 & 0.666 (1.00) & 0.708 (2.65) & 0.696 (2.80) & 0.691 (2.95) & 0.819\\
+0.01 & 0.666 & 0.711 (2.30) & 0.698 (2.39) & 0.689 (2.37) & 0.819\\
+0.02 & 0.666 & 0.684 (1.69) & 0.684 (2.01) & 0.684 (2.04) & 0.819\\
+0.05 & 0.666 & 0.666 & 0.666 & 0.669 & 0.819\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Ablations and training diagnostics}
+Table~\ref{tab:ablation} summarises the reward and optimisation settings we varied.
+
+\begin{table}[htbp]
+\centering
+\caption{Native-CoT verifier starts and controller GRPO settings on the 900 development claims. Brier values for the controller rows use the frozen verifier and are not native-CoT verifier calibration measurements.}
+\label{tab:ablation}
+\small
+\begin{tabular}{llrrr}
+\toprule
+Condition & Reward & FEVER & Mean harm & Brier\\
+\midrule
+\multicolumn{5}{l}{\emph{Verifier, native thinking, title retrieval}}\\
+From SFT 5895 & harm + ev & 0.671 & 0.293 & --\\
+From SFT 4695 & harm + ev & 0.672 & 0.289 & --\\
+\multicolumn{5}{l}{\emph{Controller GRPO, FEVER $-$ 0.01 ops $-$ 0.5 invalid}}\\
+lr $10^{-5}$ & & 0.687 & 0.288 & 0.157\\
+lr $5\times10^{-5}$ (main) & & 0.700 & 0.269 & 0.151\\
+lr $5\times10^{-5}$, second seed & & 0.691 & 0.286 & 0.152\\
+lr $10^{-4}$ & & 0.687 & 0.284 & 0.153\\
+lr $5\times10^{-5}$ + 0.3 evidence bonus & & 0.682 & 0.291 & 0.158\\
+Spread claims only, 2 epochs & & 0.693 & 0.279 & 0.154\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{table}[htbp]
+\centering
+\caption{Native-thinking GRPO training logs, means over 120-step windows on the oracle-context training claims. ``Zero-std'': share of groups whose eight rewards are identical.}
+\label{tab:curves}
+\small
+\begin{tabular}{llrrrrrr}
+\toprule
+Start & Steps & Reward & Correct & Evidence & Valid & Length & Zero-std\\
+\midrule
+SFT 5895 & 1--120 & 0.649 & 0.667 & 0.475 & 0.872 & 351 & 46\%\\
+ & 241--360 & 1.045 & 0.790 & 0.518 & 0.998 & 89 & 73\%\\
+ & 481--600 & 1.071 & 0.817 & 0.512 & 0.999 & 104 & 71\%\\
+SFT 4695 & 1--120 & 0.502 & 0.647 & 0.432 & 0.819 & 462 & 50\%\\
+ & 241--360 & 1.027 & 0.781 & 0.509 & 0.996 & 303 & 65\%\\
+ & 481--600 & 1.051 & 0.812 & 0.484 & 0.998 & 252 & 66\%\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Within the reward and optimisation variants in Table~\ref{tab:ablation}, development FEVER changes by only one or two points, comparable to seed variation. Table~\ref{tab:curves} shows that much of the native-thinking reward gain coincides with learning to finish with a valid answer (0.82--0.87 to nearly 1.0). Correctness on the oracle-context training claims rises by 0.15--0.17, but this does not establish the same gain on title-retrieval development claims. From about step 120, two-thirds of groups have zero reward spread and give no gradient. Reasoning shrinks from 351 to about 100 tokens when starting from the 5,895-row adapter, but stays near 250 from the 4,695-row adapter. We did not run a harm-matrix ablation, a matched calibration on/off comparison or an evidence-weight sweep.
+
+\subsection{Evidence bottlenecks, action effects and robustness}
+Table~\ref{tab:funnel} follows the 600 Supported/Refuted development claims from candidate-page discovery to the final answer. A complete gold set means every sentence of at least one annotated set.
+
+\begin{table}[htbp]
+\centering
+\caption{Evidence funnel on 600 Supported/Refuted development claims: number of claims for which a complete gold set reaches each stage: its pages are among the candidates, its sentences are retrieved, it appears in one verifier input, the label is correct, and the strict FEVER score is earned.}
+\label{tab:funnel}
+\small
+\begin{tabular}{lrrrrr}
+\toprule
+Policy & Gold pages & Retrieved & In input & Label & FEVER\\
+\midrule
+Fixed loop & 524 & 524 & 524 & 476 & 381\\
+API controller & 556 & 556 & 537 & 490 & 408\\
+2B imitation & 546 & 546 & 540 & 482 & 410\\
+2B imitation + GRPO & 550 & 550 & 547 & 487 & 416\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+The controller's evidence search is not the bottleneck. With the learned controller, a complete gold evidence set reaches a single verifier input for 90--91\% of Supported/Refuted claims, against 87\% for the fixed loop. Evidence that appears only across separate calls is rare: at most one claim per policy. The losses come after delivery. About 85 claims per policy get the wrong label even though the full gold set was in the input, and another 71--95 get the right label with incomplete citations, which strict FEVER scores as a failure. Across all 900 claims, the imitation controller misses 284: 130 had gold evidence in the verifier input but a wrong verdict or citation, 94 are gold-NEI claims answered Supported or Refuted, 54 never had gold evidence retrieved and 6 retrieved it without sending it to the verifier. At most 60 misses (21\%) depend on the controller's choices.
+
+Representative traces show both effects. For ``Recovery features a singer.'' (gold NEI), the fixed loop answers Supported, while the imitation controller searches three times, follows two links and commits NEI. For ``A monk lives monastically.'' (gold Supported), the imitation controller's query retrieves \emph{Monasticism} and it cites \texttt{Monasticism:7}: the label stays correct but the citation no longer matches the gold set, so FEVER drops from 1 to 0. For ``Sidse Babett Knudsen is a conductor.'' (gold Refuted), the gold sentence describing her as a Danish actress is in context, yet the verifier answers NEI three times across two searches and a follow.
+
+\subsection{Claim-level cases: reasoning and citations}
+\textbf{A relation recovered by reasoning (FEVER ID 137094).} The claim says Richard III was Elizabeth of York's uncle; gold is Supported. With the same V1 checkpoint and retrieved context, No CoT predicts NEI and cites nothing. Brief CoT recognizes that the shown sentence \texttt{Elizabeth\_of\_York:2} calls her Richard III's niece, predicts Supported and cites that sentence, passing strict FEVER. V2 also predicts Supported with the same citation. This illustrates how reasoning can recover a relation missed by a direct answer.
+
+\textbf{Overcommitting when evidence is incomplete (FEVER ID 59635).} The claim says James VI and I began British colonization of the Americas in 1607; gold is NEI. V1 No CoT answers NEI, brief CoT answers Refuted and long CoT answers Supported after combining a reign statement with a separate 1607 date. Both CoT outputs fail the gold verdict; V2 answers NEI for this claim. One trace cannot establish the failure rate, but it shows why better citation overlap need not imply better insufficiency judgement.
+
+\textbf{Additional search can help or hurt.} In FEVER ID 208157, the imitation controller ends with NEI for a claim about who wrote \emph{Easy A}; the GRPO controller searches for Bert V. Royal, cites both required sentences and correctly commits Refuted. In FEVER ID 131174, the GRPO controller first verifies Refuted with the gold citation \texttt{Virginia:19}, then searches again and ends with NEI. These paired traces motivate measuring the marginal value of another action rather than treating more retrieval as automatically beneficial.
+
+\subsection{Multi-turn GRPO: learning to search and reward shortcuts}
+Table~\ref{tab:multiturn} shows the verifier trained to search for its own evidence.
+
+\begin{table}[htbp]
+\centering
+\caption{Multi-turn verifier GRPO from the base model on the 900 development claims, one seed. ``Base, untrained'' searches for its own evidence like the GRPO rows; single-turn rows read oracle context. Recall is per gold label.}
+\label{tab:multiturn}
+\small
+\begin{tabular}{lrrrlr}
+\toprule
+Model & Acc. & FEVER & Ev.\ F1 & Recall S/R/N & Searches\\
+\midrule
+Base, untrained & 0.448 & 0.382 & 0.385 & 0.71/0.35/0.29 & 1.68\\
+GRPO, ungated & 0.438 & 0.034 & 0.000 & 0.22/0.99/0.10 & 0.00\\
+\quad + one search required & 0.333 & 0.204 & 0.640 & 0.00/1.00/0.00 & 1.00\\
+\quad + evidence-gated correctness & 0.676 & 0.540 & 0.623 & 0.78/0.84/0.41 & 1.00\\
+Single-turn, oracle, ungated & 0.594 & 0.251 & 0.369 & 0.83/0.95/0.00 & --\\
+Single-turn, oracle, gated & 0.443 & 0.419 & 0.131 & 0.34/0.02/0.96 & --\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+When the verifier must search for its own evidence, GRPO from the base model first finds two shortcuts that Equation~\ref{eq:harm} allows. Without constraints it stops searching and answers Refuted, the cheapest wrong verdict. Required to search, it still answers Refuted on every claim. Making correctness credit for Supported/Refuted conditional on citing a gold sentence removes the shortcut. The model then keeps all three labels and improves on the untrained base by 22.8 accuracy and 15.8 FEVER points with one five-sentence search. The same gate applied to single-turn training on oracle context causes the opposite collapse, to NEI: it answers NEI on 96\% of NEI claims but also on most others (Refuted recall 2\%). These runs use one seed and start from the base model, because the SFT adapter had lost tool use.
+
+
+\section{Discussion and insights}
+SFT delivers the largest verifier improvement, while the effect of GRPO depends on the comparison and output recipe. The 4,695-SFT plus 1,200-CoT-GRPO recipe exceeds 5,895-SFT No CoT on accuracy, strict FEVER and evidence F1, but a seen-claim CoT-GRPO arm is close to continued SFT on the same 1,200 claims. Evidence-first V3 improves non-NEI verification but loses many NEI claims. Imitation learning turns an API controller into a local 2B controller with similar FEVER (0.684 versus 0.690); controller GRPO improves the separate holdout by only 0.5 points over imitation. These patterns motivate separating reasoning, citation selection and the decision to stop.
+
+\textbf{Why combine CoT and GRPO?} CoT gives the model space to compare the claim with shown sentences before answering; on Base, long CoT improves accuracy by 15.2 points and strict FEVER by 18.2 points. Yet prompting the direct-SFT V1 checkpoint to reason lowers FEVER and NEI recall. Our hypothesis is that outcome-based GRPO can favor sampled reasoning completions that end with better verdicts and citations, rather than merely asking a direct-output model to reason for longer. V2 improves the three overall task metrics over V1 No CoT, while still losing NEI recall. This supports the combined recipe, but the changed SFT/GRPO allocation and prompt prevent an isolated causal claim about GRPO. A final-answer reward also cannot guarantee that every intermediate reasoning step is faithful~\cite{turpin2023unfaithful}.
+
+\textbf{Why can output order change the result?} Let $x$ be the claim and retrieved context, $V$ the final verdict and $C$ the generated citations. The same ideal joint distribution has two chain-rule factorizations:
+\begin{equation}
+ p(V,C\mid x)=p(V\mid x)p(C\mid V,x)=p(C\mid x)p(V\mid C,x).
+\end{equation}
+The equality is mathematical, but finite autoregressive models approximate different conditionals and generate fields in sequence. Causal self-attention allows a later field to use earlier generated text~\cite{vaswani2017attention}. Verdict-first generates $V$ before $C$, so a mistaken early verdict can be followed by post-hoc citations. Evidence-first selects $C$ before $V$; relevant citations can help on answerable claims, while incomplete or merely related citations can anchor an unjustified Supported or Refuted answer instead of NEI. This is conditioning on model-selected citations, not a literal Bayesian prior-to-posterior update. Base evidence-first has higher evidence F1 but much lower NEI recall than verdict-first Base. V3's evidence-first SFT stage, however, handles NEI well; the later CoT-GRPO stage produces the sharp non-NEI/NEI split. We therefore treat output order, syntax, reasoning and training as interacting factors, not a proven order-only mechanism.
+
+\subsection{Reward informativeness and optimization}
+\textbf{Safety preferences introduce a decision trade-off.}
+The asymmetric matrix makes unsupported endorsements less attractive than other errors. This encodes the harm preference explicitly, but could also favor conservative verdicts on answerable claims. Correct NEI receives positive evidence credit only with an empty citation list; merely predicting NEI does not earn that bonus. A useful outcome therefore requires lower harmful error alongside acceptable accuracy and NEI precision/recall. The matrix alone establishes the incentive, not the model's resulting behavior.
+
+\textbf{The harm matrix makes Refuted the safe wrong answer.} On a gold-NEI claim, a wrong Refuted earns $r_{\mathrm v}=0$ while a wrong Supported earns $-0.75$. Multi-turn GRPO exploited exactly this by collapsing to Refuted. An asymmetric matrix needs either evidence gating or symmetric Refuted harm.
+
+\textbf{Evidence gating protects the verdict objective but weakens partial credit.}
+A wrong verdict cannot recover positive reward by citing a gold sentence. This prevents citation overlap from offsetting endorsement harm. The trade-off is a less informative signal for outputs that find useful evidence but judge it incorrectly. Sentence-ID F1 also rewards overlap rather than semantic entailment, so reward gains need a separate citation-faithfulness audit. Its effect also depends on context: gating fixed multi-turn training, but in single-turn training on oracle context it taught the model to abstain whenever retrieved context looked unfamiliar.
+
+\textbf{Group-relative advantages vanish as the policy sharpens.} In native-thinking GRPO, 61--73\% of sampled groups had identical rewards after step 120. Such groups provide no relative learning signal. Training reward rose from about 0.5--0.65 to 1.05, while valid-answer rate rose from 0.82--0.87 to nearly 1.0; this suggests that learning to finish in the requested format explains part of the reward gain. It does not by itself show that the model learned a more faithful reasoning process.
+
+\textbf{Controller reward gives little outcome signal.} Only 17\% of controller training claims had rollouts that disagreed on FEVER. An evidence-delivery bonus added signal on just 51 of 1,000 claims, all of which the verifier then misjudged.
+
+\subsection{Marginal value of additional actions}
+The relevant quantity for routing is expected improvement from an action, $\mathbb E[F_{\mathrm{after}\ a}-F_{\mathrm{current}}\mid h_t]$, relative to cost.
+
+Extra actions help only when they add information the verifier can use. Following links raises the share of Supported/Refuted claims whose gold set reaches the verifier from 87\% to 90--91\%, and FEVER by 1.8--3.4 points. Opening whole pages raises gold reached further (556 to 567) without more correct answers, because the extra context also produces 15 more wrong verdicts. Decomposition can simplify a claim but also destroy the relation retrieval needs. ``The band that released The Endless River formed in London'' loses the album that identifies Pink Floyd, and ``Cars 3 isn't the third Cars movie Brian Fee has worked on'' lost its negation. A second verification is not always better either. For ``The Mirny (sloop-of-war) was a ship without allegiance.'' (gold Refuted), the first verify returned NEI; after a follow, the second returned Refuted with the gold citation, but the NEI-preserving final rule kept the earlier NEI. The oracle over six cached actions reaches 0.819 FEVER, against about 0.70 for every learned policy. The features available to the controller, mostly the verifier's own outputs, do not reveal which claims another action would fix.
+
+\subsection{Where the remaining errors are}
+Errors are dominated by the verifier, not the controller. Swapping the base verifier for SFT changes FEVER by 28 points in the controller loop; the best controller change is worth 2.4. With gold evidence delivered on 90\% of claims, a perfect controller could add at most 6.7 points, and the oracle-gap analyses show the 2B verifier's outputs do not identify which claims need more work. NEI is the weakest label for every policy (recall 0.68--0.73). Further gains therefore need a stronger judge on delivered evidence, better insufficiency detection, or retrieval for the 8--9\% of claims whose gold evidence is never found.
+
+\subsection{Future work: routing among verifiers}
+The verdict-first and evidence-first verifier recipes show different strengths in label accuracy, citation coverage and NEI recall. A controller could route a claim to a suitable frozen verifier, or call a second one when its expected gain justifies the added cost. This would make verifier diversity an explicit routing decision. Compare such a router against a fixed verifier, a confidence-threshold router and an equal-compute ensemble on untouched claims, reporting calls, latency, accuracy, FEVER and evidence F1. This remains proposed, not a completed experiment.
+
+\section{Limitations and responsible use}
+\textbf{Scope of evidence.} Most comparisons use one development split and verifier. Verifier GRPO and controller GRPO have one or two seeds per setting; only the offline-RL study uses three, so single-seed differences under about three points are not evidence. Development selection makes intervals and unadjusted tests exploratory. All results are on FEVER, and no transfer set was evaluated. Annotations may omit valid evidence, and citation overlap does not ensure entailment. Available context can be insufficient even for a non-NEI gold claim; NEI outputs therefore need contextual interpretation. Wikipedia experiments do not establish reliable live verification under changing or adversarial sources.
+
+\textbf{Measurement.} Token confidence for native-thinking outputs was not measured after reasoning, so calibration is reported only for direct outputs. Latency was measured on different hardware (RTX 5070 Ti, A100 and an API), so we use calls and tokens as the cost axis. We did not run a matched maximum-budget sweep for the prompted and learned controllers.
+
+\textbf{Integration and accountability.} Ten-sentence retrieval selectors and the 100-sentence adaptive pool were not jointly evaluated; cost proxies also differ. Changing the verifier requires controller reruns. Evidence provenance and temporal availability matter: wrong endorsements can legitimise falsehoods, while indiscriminate NEI can conceal retrieval failure. Calibration and human impact remain to be measured.
+
+\section{Conclusion}
+SFT produced the largest verifier gain, lifting the 2B model from 0.346 to 0.663 strict FEVER and sharply reducing harmful endorsements. CoT alone substantially helps the Base checkpoint, while V1 prompt-only reasoning can lower FEVER and NEI recall. The combined 4,695-SFT plus 1,200-CoT-GRPO verdict-first recipe improves accuracy, FEVER and evidence F1 over 5,895-SFT No CoT, but gives only a small gain over a continued-SFT control from the already trained 5,895 adapter. Evidence-first V3 improves non-NEI FEVER while sharply reducing NEI recall after CoT-GRPO. The order effect is plausible under sequential generation, but the runs also differ in schema, training and prompt. Multi-turn verifier GRPO exhibits reward shortcuts in a separate search setting. For control, a local 2B imitation policy matches the API controller; controller GRPO adds 0.5 FEVER points on a 3,000-claim holdout, without a robust significance result. Remaining errors call for better evidence judgement, insufficiency detection and routing among complementary verifiers.
+
+
+\section*{Team contributions}
+\begin{tabularx}{\linewidth}{lY}
+\toprule
+Member & Contribution\\
+\midrule
+Chia Kwang Yang & Agent loop, prompted controller, imitation controller, offline RL, cascade study, decomposer, demo backend, evidence audit\\
+Yu Jing & Retrieval: title matching, hybrid ranking, link-following and web-search extension\\
+Bryan Wu Jiahe & Demo user interface, evaluation and data-split support\\
+Chao Chien Hung & Verifier SFT, direct and native-thinking GRPO, disjoint split, CoT SFT data, DPO scripts, chunk-level STOP/RETRY controller and evaluator\\
+Michel Yildirim & Controller GRPO including holdout evaluation, multi-turn verifier GRPO, evidence-gated reward\\
+Yao Tianhao & Verifier-related experiments, including verifier training and evaluation\\
+\bottomrule
+\end{tabularx}
+
+\pending{Each member to confirm their own line.}
+
+\section*{AI assistance disclosure}
+We used AI coding assistants, including Codex and Claude Code, to write and debug experiment code, run analyses over saved predictions and traces, and draft parts of this report. Reported numbers come from project experiment records; the authors are responsible for checking the final text and results.
+
+\pending{Each member to add any other tools they used and which sections were drafted with assistance.}
+
+
+\label{lastmainpage}
+\clearpage
+\bibliographystyle{vancouver}
+\bibliography{references}
+\end{document}

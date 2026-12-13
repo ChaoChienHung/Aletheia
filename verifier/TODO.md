@@ -66,6 +66,8 @@ Current work is verifier evaluation on the `rl` branch. These tasks replace the 
 
 ## P1 — prompt and inference controls (RL-1)
 
+- [ ] Evaluate the optional `cot_native_conf` and `cot_native_tag_conf` prompts on frozen claim IDs, separately from historical confidence-free native-CoT runs. Measure final-answer format adherence, missing/invalid written confidence, stated-confidence Brier/ECE, and whether verdict-token probabilities align with the parsed final verdict. A prompted number is not calibrated by default; do not mix these exploratory results into the published V2/V3 tables without a matched comparison.
+
 - [ ] Add a few-shot evidence-chain condition using examples outside evaluation IDs.
 
 - [x] Implement SoCLaaS/Gemini CoT SFT teacher-data preparation from the existing 5,895 FEVER **train** oracle prompts, with a 100-per-class pilot, resumable requests and automated validation (`python -m utils.build_cot_sft_data`). The `qwen3.8:27b` pilot received all 300 responses; 227 passed and 73 were rejected (46 citation mismatches, 18 gold not justified by context, 8 wrong relations, 1 duplicate/too-many citations). Token usage: 442,495 prompt + 29,377 completion. Never send dev/evaluation claims to the teacher for training data.

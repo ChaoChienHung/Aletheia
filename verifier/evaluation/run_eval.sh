@@ -2,12 +2,12 @@
 set -euo pipefail
 
 # THINKING is the historical on/off switch. PROMPT_STYLE selects an exact style.
-# Only PROMPT_STYLE=cot_native enables model-internal thinking.
+# Native-CoT styles enable model-internal thinking; *_conf also requires written confidence.
 thinking="${THINKING:-off}"
 if [[ -n "${PROMPT_STYLE:-}" ]]; then
   case "$PROMPT_STYLE" in
-    direct|cot_chain|cot_brief|cot_sft|cot_native|direct_tag|cot_chain_tag|cot_brief_tag|cot_native_tag|cot_fastslow) style="$PROMPT_STYLE" ;;
-    *) echo "PROMPT_STYLE must be direct, cot_chain, cot_brief, cot_sft, cot_native, direct_tag, cot_chain_tag, cot_brief_tag, cot_native_tag, or cot_fastslow" >&2; exit 2 ;;
+    direct|cot_chain|cot_brief|cot_sft|cot_native|cot_native_conf|direct_tag|cot_chain_tag|cot_brief_tag|cot_native_tag|cot_native_tag_conf|cot_fastslow) style="$PROMPT_STYLE" ;;
+    *) echo "Unsupported PROMPT_STYLE: $PROMPT_STYLE" >&2; exit 2 ;;
   esac
 else
   case "$thinking" in
@@ -21,7 +21,7 @@ case "$style" in
   cot_chain|cot_chain_tag) default_cap=512 ;;
   cot_brief|cot_brief_tag) default_cap=512 ;;
   cot_sft) default_cap=320 ;;
-  cot_native|cot_native_tag|cot_fastslow) default_cap=1024 ;;
+  cot_native|cot_native_conf|cot_native_tag|cot_native_tag_conf|cot_fastslow) default_cap=1024 ;;
 esac
 
 cd "${SLURM_SUBMIT_DIR:?submit from the repo root}"
@@ -162,12 +162,17 @@ from pathlib import Path
 record = {
     'job_id': job_id, 'run_name': run_name, 'commit': commit,
     'model': model, 'eval_model': eval_model, 'checkpoints': checkpoints or None,
-    'thinking': 'on' if style == 'cot_native' else thinking,
-    'native_thinking': style == 'cot_native',
+    'thinking': 'on' if style in ('cot_native', 'cot_native_conf', 'cot_native_tag', 'cot_native_tag_conf', 'cot_fastslow') else thinking,
+    'native_thinking': style in ('cot_native', 'cot_native_conf', 'cot_native_tag', 'cot_native_tag_conf', 'cot_fastslow'),
     'prompt_style': style, 'retrieval': 'titles',
     'max_new_tokens': int(max_new_tokens) if max_new_tokens else {
-        'direct': 160, 'cot_chain': 512, 'cot_brief': 512, 'cot_sft': 320,
-        'cot_native': 1024,
+        'direct': 160, 'direct_tag': 160,
+        'cot_chain': 512, 'cot_chain_tag': 512,
+        'cot_brief': 512, 'cot_brief_tag': 512,
+        'cot_sft': 320,
+        'cot_native': 1024, 'cot_native_conf': 1024,
+        'cot_native_tag': 1024, 'cot_native_tag_conf': 1024,
+        'cot_fastslow': 1024,
     }[style],
     'condition': condition, 'result_dir': result_dir,
     'n_claims': int(n), 'predictions': predictions, 'metrics': metrics,

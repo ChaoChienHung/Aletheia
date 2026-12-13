@@ -20,6 +20,9 @@ This repository studies evidence-grounded claim verification on FEVER. A verifie
 | [`agent/train.sbatch`](agent/train.sbatch) | Controller rollout, SFT data, scorer SFT, and RL entry point; choose `PHASE=rollouts`, `sft_data`, `sft`, or `rl` |
 | [`agent/requirements.txt`](agent/requirements.txt) | Optional RSI-Jev controller dependency |
 | [`agent/train/`](agent/train/) | Citation controller SFT labels, scorer training, RL training, and reward design |
+| [`agent/docs/controller-workflow-and-results.md`](agent/docs/controller-workflow-and-results.md) | English bullet-point summary of the controller workflow, results, and conclusion |
+| [`reports/verifier-controller-report-draft.md`](reports/verifier-controller-report-draft.md) | Draft report outline covering data quality, verifier and controller results, case analyses, tradeoffs, and related methods |
+| [`reports/overleaf/`](reports/overleaf/) | Overleaf-ready LaTeX report and BibTeX references |
 | [`verifier/TODO.md`](verifier/TODO.md) | Current priorities and experiment checklist |
 | [`verifier/docs/`](verifier/docs/) | Data guide, experiment results, architecture and background |
 | [`verifier/data/train/`](verifier/data/train/) | Committed SFT and GRPO training examples |
@@ -311,6 +314,9 @@ Evaluates claim verification on frozen dev claim sets (default 900 claims with t
   - `cot_brief`: Output concise evidence reasoning (<=50 words) within the JSON object.
   - `cot_chain` (`cot_long`): Output full evidence reasoning chain within the JSON object.
   - `cot_native`: Output native model thinking tokens (`<think>...</think>`), followed by JSON.
+  - `cot_native_conf`: Same native thinking, with final JSON `verdict`, `evidence`, and a numeric `confidence` for the chosen verdict.
+  - `cot_native_tag_conf`: Native thinking followed by evidence-first `<evidence>`, `<verdict>`, and `<confidence>` tags.
+  The historical `cot_native` and `cot_native_tag` runs did **not** request written confidence. The new `_conf` conditions are separate prompt-only evaluations; existing checkpoints have not been trained or calibrated for their new confidence field. Evaluate format adherence and stated-confidence calibration before using it as a decision threshold. Verdict-token probability is a separate measurement and should only be interpreted after verifying that it corresponds to the final parsed verdict.
 - **Evaluation Results Directory Layout (`verifier/evaluation/results/`)**:
   Evaluation results follow a hierarchical structure mirroring training configurations:
   ```text
@@ -452,6 +458,17 @@ sbatch --partition=gpu --gpus=a100-40:1 --time=01:30:00 \
   --export=ALL,N_CLAIMS=900,RUN_NAME=run1,PROMPT_STYLE=cot_brief,CHECKPOINTS="$adapter" \
   verifier/evaluation/evaluate.sbatch
 ```
+
+To probe written confidence on an existing native-CoT adapter, submit a new condition and run name. Use `cot_native_tag_conf` for an evidence-first tagged adapter; the example below uses the verdict-first JSON adapter:
+
+```bash
+adapter=verifier/experiments/grpo-cot-from-sft4695-qwen3p5-2b-no-calibration-kl0-1200-samples/runs/run1/artifacts/checkpoints
+PROMPT_STYLE=cot_native_conf CHECKPOINTS="$adapter" RUN_NAME=confidence-probe1 \
+  sbatch --partition=gpu --gpus=a100-40:1 --time=03:00:00 --export=ALL \
+  verifier/evaluation/evaluate.sbatch
+```
+
+Check that the checkpoint path exists on SoC before submission. Results go to `verifier/evaluation/results/<eval_model>/cot-native-conf-cap1024/confidence-probe1/` unless you override the output directory.
 
 #### E. Job monitoring and status checks
 ```bash

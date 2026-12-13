@@ -77,6 +77,14 @@ After thinking, finish with only one JSON object:
 
 Use at most 5 evidence ids. Use [] for NOT_ENOUGH_INFO. Do not include confidence."""
 
+NATIVE_THINKING_CONF_SYSTEM = """You are a fact-checker. You get a claim and numbered evidence sentences from Wikipedia.
+Think through the claim using only the evidence shown. Identify decisive E ids and any missing or contradictory facts. Do not use outside knowledge.
+
+After thinking, finish with only one JSON object:
+{"verdict": "SUPPORTED" | "REFUTED" | "NOT_ENOUGH_INFO", "evidence": ["E3", ...], "confidence": <number 0 to 1>}
+
+Use at most 5 evidence ids. Use [] for NOT_ENOUGH_INFO. Confidence is the probability that the chosen verdict is correct."""
+
 COT_CHAIN_SYSTEM = """You are a fact-checker. You get a claim and numbered evidence sentences from Wikipedia.
 Reason step by step using only the evidence shown. In the reasoning field: (1) identify the checkable parts of the claim, (2) match each relevant part to E ids and quote or paraphrase what those sentences say, (3) resolve contradictions or missing support, and (4) explain why the final verdict follows. Keep the chain concise. Do not invent evidence or use outside knowledge.
 
@@ -130,6 +138,16 @@ After thinking, finish with only the tags:
 <verdict>SUPPORTED | REFUTED | NOT_ENOUGH_INFO</verdict>
 
 Use at most 5 evidence ids. Use empty <evidence></evidence> for NOT_ENOUGH_INFO."""
+
+TAG_NATIVE_THINKING_CONF_SYSTEM = """You are a fact-checker. You get a claim and numbered evidence sentences from Wikipedia.
+Think through the claim using only the evidence shown. Identify decisive E ids and any missing or contradictory facts. Do not use outside knowledge.
+
+After thinking, finish with only the tags in this order:
+<evidence>E3, ...</evidence>
+<verdict>SUPPORTED | REFUTED | NOT_ENOUGH_INFO</verdict>
+<confidence>0 to 1</confidence>
+
+Use at most 5 evidence ids. Use empty <evidence></evidence> for NOT_ENOUGH_INFO. Confidence is the probability that the chosen verdict is correct."""
 
 TAG_FASTSLOW_SYSTEM = """You are a fact-checker. You get a claim and numbered evidence sentences from Wikipedia.
 First, output your initial fast intuition in <guess>SUPPORTED | REFUTED | NOT_ENOUGH_INFO</guess>.
@@ -425,7 +443,8 @@ def score(claim, ctx, gen, require_confidence=True):
         "evidence_f1": evidence_f1(gold_ids, [f"{p}:{l}" for p, l in cited]) if gs else None,
         "stated_conf": obj.get("confidence") if ok["confidence"] else None,
         "token_conf": probs[pred] if probs and pred else None, "label_probs": probs,
-        "format_ok": all(value for key, value in ok.items() if require_confidence or key != "confidence"),
+        "format_ok": all(value for key, value in ok.items()
+                         if key != "guess" and (require_confidence or key != "confidence")),
         "format": ok, "confidence_required": require_confidence,
         "gold_page_retrieved": ctx["gold_page_retrieved"], "gold_in_context": ctx["gold_in_context"],
         "n_shown": len(ctx["shown"]), "cited": cited,
@@ -463,15 +482,17 @@ def run(model_name, n, retrieval="bm25", chunk=20, adapter=None, output=None,
     system_prompt = {"direct": SYSTEM, "reasoning": REASONING_SYSTEM, "cot_sft": COT_SFT_SYSTEM,
                      "cot_chain": COT_CHAIN_SYSTEM, "cot_brief": COT_BRIEF_SYSTEM,
                      "cot_native": NATIVE_THINKING_SYSTEM,
+                     "cot_native_conf": NATIVE_THINKING_CONF_SYSTEM,
                      "direct_tag": TAG_DIRECT_SYSTEM, "cot_brief_tag": TAG_COT_BRIEF_SYSTEM,
                      "cot_chain_tag": TAG_COT_CHAIN_SYSTEM, "cot_native_tag": TAG_NATIVE_THINKING_SYSTEM,
+                     "cot_native_tag_conf": TAG_NATIVE_THINKING_CONF_SYSTEM,
                      "cot_fastslow": TAG_FASTSLOW_SYSTEM}[prompt_style]
     if max_new_tokens is None:
         max_new_tokens = {"direct": 160, "reasoning": 320, "cot_sft": 320,
                           "cot_chain": 512, "cot_brief": 512,
-                          "cot_native": 1024,
+                          "cot_native": 1024, "cot_native_conf": 1024,
                           "direct_tag": 160, "cot_brief_tag": 512,
-                          "cot_chain_tag": 512, "cot_native_tag": 1024,
+                          "cot_chain_tag": 512, "cot_native_tag": 1024, "cot_native_tag_conf": 1024,
                           "cot_fastslow": 1024}[prompt_style]
     if max_new_tokens <= 0:
         raise ValueError("max_new_tokens must be positive")
@@ -482,9 +503,9 @@ def run(model_name, n, retrieval="bm25", chunk=20, adapter=None, output=None,
                 base = json.load(f)["base_model_name_or_path"]
         model = LocalModel(base or LOCAL_MODEL, adapter=adapter,
                            system_prompt=system_prompt, max_new_tokens=max_new_tokens,
-                           enable_thinking=prompt_style in ("cot_native", "cot_native_tag", "cot_fastslow"))
+                           enable_thinking=prompt_style in ("cot_native", "cot_native_conf", "cot_native_tag", "cot_native_tag_conf", "cot_fastslow"))
     else:
-        if prompt_style in ("cot_native", "cot_native_tag", "cot_fastslow"):
+        if prompt_style in ("cot_native", "cot_native_conf", "cot_native_tag", "cot_native_tag_conf", "cot_fastslow"):
             raise ValueError(f"{prompt_style} currently requires a local Qwen model")
         model = OpenRouterModel(model_name, system_prompt=system_prompt,
                                  max_new_tokens=max_new_tokens)
