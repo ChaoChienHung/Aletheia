@@ -33,7 +33,7 @@ For Slurm experiments on NUS SoC, use `verifier/train.sbatch`, `verifier/dpo_pil
 
 ### Ask first
 
-- Installing dependencies, downloading the 21 GB FEVER/BM25 data, deleting historical evaluation artifacts, submitting Slurm jobs, or pushing to remote remotes (`origin` / `personal`).
+- Installing dependencies, downloading the 21 GB FEVER/BM25 data, deleting historical evaluation artifacts, submitting Slurm jobs, or pushing to the remote (`origin`).
 - Modifying frozen interfaces in `core/interfaces.py`, reward formulas in `core/reward.py`, or shared prompt/parse logic in `verifier/model.py`.
 
 ### Never
