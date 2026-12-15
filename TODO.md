@@ -2,6 +2,11 @@
 
 Task tracking for **Aletheia**. Research-specific sub-checklists remain in [verifier/TODO.md](verifier/TODO.md) and [agent/TODO.md](agent/TODO.md).
 
+## Task rules
+
+- A task may be a broad direction with optional sub-items nested two spaces under it (`  - [ ]`). Put acceptance on the parent when the sub-items are steps toward it, or on each sub-item when they ship separately.
+- Check a parent only after every sub-item is checked or removed; `python3 tools/check_docs.py` flags a checked item with an unchecked sub-item.
+
 ## Agent-ready
 
 ### Application (`app/`)
