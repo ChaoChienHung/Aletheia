@@ -1,6 +1,12 @@
 # AGENTS
 
-Root instructions and **repo-wide non-regression invariants** for **Aletheia** (evidence-grounded fact verifier: application layer + reproducible FEVER SFT/DPO/GRPO/controller experiments). Keep this file concise (`< 150 lines`); see `docs/index.md` for detailed navigation.
+Root instructions and **repo-wide non-regression invariants** for **Aletheia** (evidence-grounded fact verifier: application layer + reproducible FEVER SFT/DPO/GRPO/controller experiments). Keep this file concise (`< 150 lines`); see `docs/README.md` for detailed navigation.
+
+## Related
+
+- `README.md`: terminology, repository map, everyday workflow, and the full documentation-ownership map.
+- `docs/`: contracts, procedures, guides, and implementation notes; enter through `docs/README.md`.
+- `skills/`: portable task procedures (none yet); check triggers as described in Documentation & Skills below.
 
 ## Commands
 
@@ -19,7 +25,7 @@ For Slurm experiments on NUS SoC, use `verifier/train.sbatch`, `verifier/dpo_pil
 
 ### Always
 
-- Read `HANDOFF.md` and `git status --short` before acting; distinguish validation/dev metrics from held-out claims and observed outputs from unrun plans.
+- **Enter through the indexes first (unconditional)**: before any non-trivial task, do both steps in Documentation & Skills (`docs/README.md` routes, `skills/` triggers) and read `README.md` (Terminology, Repository Map, Documentation ownership). When resuming work, read `HANDOFF.md` and check `git status --short`. Distinguish validation/dev metrics from held-out claims and observed outputs from unrun plans.
 - Keep `app/` decoupled from heavy ML imports (`torch`, `transformers`) at module import time so CLI smoke tests and `app/tests/` always run on CPU without GPU packages.
 - Preserve existing module import paths (`core/`, `retrieval/`, `verifier/`, `agent/`, `utils/`) so historical evaluation commands and Slurm jobs remain valid.
 - Keep the frozen 900-claim FEVER dev set (`verifier/data/eval/`) strictly for evaluation—never route dev claims into SFT, DPO, GRPO, or controller training sets.
@@ -36,15 +42,14 @@ For Slurm experiments on NUS SoC, use `verifier/train.sbatch`, `verifier/dpo_pil
 - Commit raw datasets (`verifier/data/fever/`), checkpoints (`*.safetensors`, `*.pt`, `*.bin`), local `output/` PDFs, terminal `slurm-*.out` logs, `verifier/INSIGHT.md`, or `.env` credentials.
 - Train or tune prompts/thresholds on the 900 dev claims and present the score as an independent held-out gain.
 
-## Subsystem Map
+## Documentation & Skills
 
-| Subsystem | Scope | Entry / Docs |
-| --- | --- | --- |
-| Application (`app/`) | Runnable `FactCheckPipeline`, backends, CLI | [docs/architecture.md](docs/architecture.md), [app/README or CLI](app/cli.py) |
-| Core (`core/`) | Frozen `Search`/`Verify` protocols & rewards | [core/interfaces.py](core/interfaces.py), [core/reward.py](core/reward.py) |
-| Verifier (`verifier/`) | Qwen3.5-2B SFT/DPO/GRPO training & eval | [verifier/TODO.md](verifier/TODO.md), [verifier/docs/plan.md](verifier/docs/plan.md) |
-| Agent (`agent/`) | Search/verify loop & RSI-Jev controller | [agent/TODO.md](agent/TODO.md), [agent/docs/controller-workflow-and-results.md](agent/docs/controller-workflow-and-results.md) |
-| Retrieval (`retrieval/`) | FEVER Wikipedia SQLite + BM25 index | [verifier/docs/data.md](verifier/docs/data.md) |
+This file holds no task-to-document routes: they live in one place so they can grow without growing this file. No agent loads these folders automatically, so before any non-trivial task:
+
+1. **`docs/`**: read `docs/README.md` and open every document it routes the task to. To add a route, edit `docs/README.md`, not this file.
+2. **`skills/`**: this repo has none yet. Once added, list triggers with `grep -H '^description:' skills/*/SKILL.md`; when a description's `Use when ...` matches, read that `SKILL.md` in full and follow it.
+
+Repo-specific procedures go in `docs/workflows/`; portable, self-contained ones go in `skills/` (placement rules in `docs/README.md`). Experiment facts live in `Experiment-log.md`; verified findings and hypotheses in `INSIGHT.md`.
 
 ## Repo-Wide Non-Regression Invariants
 

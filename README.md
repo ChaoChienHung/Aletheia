@@ -101,7 +101,7 @@ Aletheia/
 ├── verifier/              # Verifier model, SFT/DPO/GRPO experiments, evaluation & docs
 ├── agent/                 # Search/verify loop, evidence batches, RSI-Jev controller & eval
 ├── utils/                 # Dataset builders, split manifests & shared helpers
-├── docs/                  # Architecture spec & wiki index
+├── docs/                  # Docs index (README.md), specs/, rules/, workflows/
 ├── reports/               # Figures, report draft & Overleaf LaTeX sources
 ├── Experiment-log.md      # Chronological experiment ledger (Verifier & Controller)
 ├── INSIGHT.md             # Empirical facts, hypotheses & limitations
@@ -111,11 +111,14 @@ Aletheia/
 └── AGENTS.md              # Agent rules & repo-wide invariants
 ```
 
-### Document Navigation
-- [AGENTS.md](AGENTS.md) — Repo commands, boundaries, and non-regression invariants
-- [HANDOFF.md](HANDOFF.md) — Current snapshot, migration status, and next steps
+### Documentation ownership
+
+This is the only full map of which file owns what; other files link here in one line. How `docs/` is classified and which document to read for a task live in [docs/README.md](docs/README.md).
+
+- [AGENTS.md](AGENTS.md) — Agent commands, boundaries, and repo-wide non-regression invariants
+- [docs/README.md](docs/README.md) — Docs classification and task/subsystem routing; [docs/specs/architecture-spec.md](docs/specs/architecture-spec.md) for how `app/` wraps the research layers
+- [HANDOFF.md](HANDOFF.md) — Latest stopping point and next steps
 - [Experiment-log.md](Experiment-log.md) — Chronological record of Verifier & Controller runs
 - [INSIGHT.md](INSIGHT.md) — Verified facts vs. open hypotheses (`H<n>`)
-- [TODO.md](TODO.md) & [REVIEW.md](REVIEW.md) — Task tracking and review queue
-- [docs/index.md](docs/index.md) & [docs/architecture.md](docs/architecture.md) — Architecture & subsystem index
-- [verifier/docs/data.md](verifier/docs/data.md), [verifier/docs/grpo-results.md](verifier/docs/grpo-results.md), [agent/docs/controller-workflow-and-results.md](agent/docs/controller-workflow-and-results.md) — Detailed pipeline & experiment notes
+- [TODO.md](TODO.md) & [REVIEW.md](REVIEW.md) — Task backlog and review queue
+- `verifier/docs/`, `agent/docs/` — Subsystem pipeline & experiment notes, routed from [docs/README.md](docs/README.md)

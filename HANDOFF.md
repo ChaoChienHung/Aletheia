@@ -1,13 +1,14 @@
 # Handoff
 
-Updated: 2026-12-13. Branch: `main` (branched from `rl`).
+Updated: 2026-12-15. Branch: `main` (branched from `rl`).
 
 ## Snapshot
 
+- **Docs restructured (2026-12-15, uncommitted)**: replaced the wiki-style `docs/index.md` with `docs/README.md` (Find by task, Feature navigation, classification); moved `docs/architecture.md` → `docs/specs/architecture-spec.md`; added `docs/rules/documentation-rules.md` and `docs/workflows/documentation-sync-workflow.md`; `AGENTS.md` now uses the fixed-entry Documentation & Skills section (Subsystem Map rows moved to `docs/README.md`). `app/tests` pass.
 - **Migration completed**: Moved repository from `assignment/rl-test` to `Projects/Aletheia`.
 - **Two-track layout established**:
   - Kept all research code paths intact (`core/`, `retrieval/`, `verifier/`, `agent/`, `utils/`) so existing Slurm jobs and Python `-m` invocations remain backward-compatible.
-  - Added Kuriyo-style root documentation (`README.md` with *Aletheia* name origin, `AGENTS.md`, `Experiment-log.md`, `INSIGHT.md`, `TODO.md`, `REVIEW.md`, `docs/index.md`, `docs/architecture.md`).
+  - Added Kuriyo-style root documentation (`README.md` with *Aletheia* name origin, `AGENTS.md`, `Experiment-log.md`, `INSIGHT.md`, `TODO.md`, `REVIEW.md`, `docs/README.md`, `docs/specs/architecture-spec.md`).
   - Added `app/` practical fact-verification package (`FactCheckPipeline`, `MockVerifierBackend`, `LocalVerifierBackend`, `FeverIndexRetriever`, CLI `python3 -m app`, and `app/tests/test_pipeline.py`).
 - **Git remotes**: `origin` points to `https://github.com/ChaoChienHung/Aletheia.git` with `main` pushed (legacy `Group1_*.pdf` removed from `main`; old `ChaoChienHung/rl-test.git` is a strict subset of `main`).
 
