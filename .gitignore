@@ -10,3 +10,6 @@ experiments/**/runs/*/*
 !experiments/**/runs/*/test/
 experiments/cache/
 experiments/data/*
+
+# Private or machine-only notes
+/docs/local/

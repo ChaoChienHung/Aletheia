@@ -31,6 +31,7 @@ This page maps `docs/` by purpose and routes each task to its starting documents
 | `design/` | Why it was designed this way | Explains; not binding |
 | `tech/` | How a technology is used and implemented now | Descriptive |
 | `agents/` | Portable agent guardrails, Evals, and workflows | Per file |
+| `local/` | Private or machine-only notes and drafts | Not binding; ignored by Git, and committed docs never link here |
 
 `specs/`, `guide/`, `templates/`, and `tech/` do not exist yet; create one with its first document.
 
